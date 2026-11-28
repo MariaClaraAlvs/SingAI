@@ -303,8 +303,14 @@ function estrelasHTML(pontuacao) {
     const percentual = Math.round(fracao * 100);
     html += `
       <span class="estrela">
-        <span class="estrela-base">★</span>
-        <span class="estrela-preenchida" style="width:${percentual}%">★</span>
+        <span class="estrela-base">
+          <img src="/static/estrela-singai.png" alt="">
+        </span>
+        <span
+          class="estrela-preenchida"
+          data-largura="${percentual}"
+          style="width:0%; transition-delay:${i * 130}ms"
+        ><img src="/static/estrela-singai.png" alt=""></span>
       </span>
     `;
   }
@@ -315,6 +321,40 @@ function quebrarEmLinhas(texto) {
   // o Whisper devolve texto corrido; separamos em frases curtas só pra exibição
   const partes = texto.split(/(?<=[.,!?])\s+/).map((p) => p.trim()).filter((p) => p.length > 0);
   return partes.length > 0 ? partes : [texto];
+}
+
+function soltarConfetesResultado(pontuacao) {
+  // Remove uma animação anterior, caso o usuário veja outro resultado.
+  document.querySelectorAll(".confetes-resultado").forEach((elemento) => elemento.remove());
+
+  // Confetes somente para resultados a partir de 70%.
+  if (Number(pontuacao) < 70) return;
+
+  const camada = document.createElement("div");
+  camada.className = "confetes-resultado";
+  camada.setAttribute("aria-hidden", "true");
+
+  const cores = ["#F6C445", "#FFD95A", "#4D7CF0", "#8FB4FF", "#FFFFFF"];
+  const quantidade = 85;
+
+  for (let i = 0; i < quantidade; i++) {
+    const pedaco = document.createElement("span");
+    pedaco.className = "confete-pedaco";
+    pedaco.style.left = `${Math.random() * 100}%`;
+    pedaco.style.backgroundColor = cores[Math.floor(Math.random() * cores.length)];
+    pedaco.style.setProperty("--desvio", `${Math.round(Math.random() * 240 - 120)}px`);
+    pedaco.style.setProperty("--giro", `${Math.round(Math.random() * 1080 - 540)}deg`);
+    pedaco.style.setProperty("--duracao", `${2.5 + Math.random() * 1.5}s`);
+    pedaco.style.setProperty("--atraso", `${Math.random() * 0.8}s`);
+    pedaco.style.setProperty("--largura", `${6 + Math.random() * 7}px`);
+    pedaco.style.setProperty("--altura", `${9 + Math.random() * 10}px`);
+    camada.appendChild(pedaco);
+  }
+
+  document.body.appendChild(camada);
+
+  // Retira os elementos do documento depois que a animação termina.
+  window.setTimeout(() => camada.remove(), 5200);
 }
 
 function exibirTelaResultado(resultado) {
@@ -333,7 +373,15 @@ function exibirTelaResultado(resultado) {
   document.querySelector(".resultado-rodape-titulo").textContent = feedback.rodapeTitulo;
 
   document.getElementById("resultadoPorcentagem").textContent = `${resultado.pontuacao}%`;
-  document.getElementById("resultadoEstrelas").innerHTML = estrelasHTML(resultado.pontuacao);
+  const estrelasContainer = document.getElementById("resultadoEstrelas");
+  estrelasContainer.innerHTML = estrelasHTML(resultado.pontuacao);
+
+  // Anima o preenchimento das estrelas depois que elas aparecem vazias.
+  requestAnimationFrame(() => {
+    estrelasContainer.querySelectorAll(".estrela-preenchida").forEach((estrela) => {
+      estrela.style.width = `${estrela.dataset.largura}%`;
+    });
+  });
 
   const linhas = quebrarEmLinhas(resultado.transcricao);
   document.getElementById("resultadoTranscricao").innerHTML = linhas
@@ -342,6 +390,7 @@ function exibirTelaResultado(resultado) {
 
   fecharModal();
   trocarView("resultado");
+  soltarConfetesResultado(resultado.pontuacao);
 }
 
 async function compartilharResultado() {

@@ -1,8 +1,20 @@
+import os
 import sqlite3
+
+IDIOMAS_VALIDOS = ("pt", "en")
 
 
 def conectar():
     return sqlite3.connect("singai.db")
+
+
+def _garantir_coluna(cursor, tabela, coluna, tipo):
+    """Adiciona a coluna se ela ainda não existir (migração segura:
+    funciona tanto em banco novo quanto no singai.db que você já tem)."""
+    cursor.execute(f"PRAGMA table_info({tabela})")
+    colunas = [linha[1] for linha in cursor.fetchall()]
+    if coluna not in colunas:
+        cursor.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
 
 
 def criar_tabelas():
@@ -20,9 +32,13 @@ def criar_tabelas():
         CREATE TABLE IF NOT EXISTS musicas (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             titulo TEXT NOT NULL,
-            artista TEXT
+            artista TEXT,
+            idioma TEXT
         )
     """)
+
+    # Se o singai.db já existia sem a coluna, adiciona agora
+    _garantir_coluna(cursor, "musicas", "idioma", "TEXT")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS performances (
@@ -40,6 +56,55 @@ def criar_tabelas():
 
     conexao.commit()
     conexao.close()
+
+
+def _slug(caminho_audio):
+    """'musicas/Minha Musica.mp3' -> 'Minha Musica' (aceita / e \\)."""
+    caminho = caminho_audio.replace("\\", "/")
+    return os.path.splitext(os.path.basename(caminho))[0]
+
+
+def obter_idioma(musica_slug):
+    """Devolve 'pt' ou 'en' para a música do catálogo (identificada pelo
+    nome do arquivo, sem extensão). Devolve None se não houver idioma
+    definido — nesse caso o Whisper detecta sozinho."""
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "SELECT caminho_audio, idioma FROM musicas WHERE caminho_audio IS NOT NULL"
+        )
+        for caminho_audio, idioma in cursor.fetchall():
+            if _slug(caminho_audio) == musica_slug:
+                return idioma if idioma in IDIOMAS_VALIDOS else None
+    except sqlite3.OperationalError:
+        # banco sem a coluna caminho_audio/idioma ainda
+        return None
+    finally:
+        conexao.close()
+    return None
+
+
+def definir_idioma(musica_slug, idioma):
+    """Grava o idioma ('pt' ou 'en') da música. Devolve True se achou a música."""
+    if idioma not in IDIOMAS_VALIDOS:
+        raise ValueError(f"Idioma inválido: {idioma!r} (use 'pt' ou 'en')")
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "SELECT id, caminho_audio FROM musicas WHERE caminho_audio IS NOT NULL"
+        )
+        for musica_id, caminho_audio in cursor.fetchall():
+            if _slug(caminho_audio) == musica_slug:
+                cursor.execute(
+                    "UPDATE musicas SET idioma = ? WHERE id = ?", (idioma, musica_id)
+                )
+                conexao.commit()
+                return True
+        return False
+    finally:
+        conexao.close()
 
 
 def buscar_ou_criar_usuario(nome):

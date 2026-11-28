@@ -1,18 +1,15 @@
 import re
 import json
-import importlib
 import math
-import threading
 import time
-import types
+import unicodedata
 from typing import Optional
 from fastapi import FastAPI, UploadFile, File
 from fastapi.responses import FileResponse, JSONResponse
 import shutil
 import os
 import sqlite3
-import whisper
-import tqdm as _tqdm
+from faster_whisper import WhisperModel
 from jiwer import wer
 from fastapi.staticfiles import StaticFiles
 import database
@@ -26,35 +23,64 @@ def iniciar_banco():
     database.criar_tabelas()
 
 
+# ---------- MODELO (faster-whisper) ----------
+# Tudo pode ser trocado por variável de ambiente, sem mexer no código:
+#   WHISPER_MODEL    modelo (padrão "large-v3-turbo"; para comparar: "medium")
+#   WHISPER_DEVICE   "cuda" ou "cpu" (padrão: detecta sozinho)
+#   WHISPER_COMPUTE  "float16" (GPU), "int8" (CPU), "int8_float16"... (padrão: o melhor p/ o dispositivo)
+#   WHISPER_THREADS  threads de CPU (padrão: todas as da máquina)
+#   WHISPER_BEAM     beam search (padrão 5; use 1 para ficar mais rápido, com um pouco menos de qualidade)
+#   WHISPER_VAD      "1" liga o filtro de silêncio (padrão desligado: em música ele pode cortar trechos cantados)
+# Exemplo (PowerShell):  $env:WHISPER_MODEL="medium"; uvicorn main:app
+# Instalação:  pip install -U faster-whisper
+MODELO_NOME = os.getenv("WHISPER_MODEL", "large-v3-turbo")
+BEAM_SIZE = int(os.getenv("WHISPER_BEAM", "5"))
+USAR_VAD = os.getenv("WHISPER_VAD", "0") == "1"
+
+
+def _detectar_dispositivo() -> str:
+    escolhido = os.getenv("WHISPER_DEVICE")
+    if escolhido:
+        return escolhido
+    try:
+        import ctranslate2
+        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except Exception:
+        return "cpu"
+
+
+DISPOSITIVO = _detectar_dispositivo()
+TIPO_COMPUTACAO = os.getenv("WHISPER_COMPUTE") or ("float16" if DISPOSITIVO == "cuda" else "int8")
+
 # Carrega o modelo UMA vez, quando o servidor sobe
-modelo_whisper = whisper.load_model("medium")
+modelo_whisper = WhisperModel(
+    MODELO_NOME,
+    device=DISPOSITIVO,
+    compute_type=TIPO_COMPUTACAO,
+    cpu_threads=int(os.getenv("WHISPER_THREADS", os.cpu_count() or 4)),
+)
 
 
 # ---------- PROGRESSO DO PROCESSAMENTO ----------
-# O Whisper só avisa de verdade quando termina cada janela de 30 s de áudio, e
-# as marcas de tempo que ele gera dentro da janela são poucas em música (às
-# vezes só no começo e no fim). Por isso o progresso combina:
-#   1) ÂNCORAS REAIS: frames de áudio já concluídos (barra interna do Whisper)
-#      e até onde as marcas de tempo <|2.40|>... já chegaram na janela atual;
-#   2) ESTIMATIVA ENTRE ÂNCORAS: dentro da janela em andamento, avança no ritmo
-#      medido nas janelas anteriores (na 1ª janela, uma curva suave), sem nunca
-#      passar de 95% da janela até ela terminar de verdade.
-# O percentual é calculado na hora em que o navegador pergunta (/progresso) e
-# nunca anda para trás.
+# O faster-whisper entrega os trechos transcritos um a um, cada um com o
+# tempo em que termina (segundos de áudio). Isso dá uma âncora real de
+# quanto do áudio já foi processado. Como os trechos chegam em "rajadas"
+# (uma por janela de ~30 s), entre uma rajada e outra a barra avança por
+# estimativa, no ritmo medido nesta mesma transcrição (e, antes do primeiro
+# trecho, no ritmo calibrado nas transcrições anteriores), sem nunca passar
+# de 95% da janela até o próximo trecho chegar de verdade.
+# O percentual é calculado na hora em que o navegador pergunta (/progresso)
+# e nunca anda para trás.
 PROGRESSO = {}  # id_tarefa -> _Acompanhamento
-_contexto = threading.local()
 
-FRAMES_POR_SEGUNDO = 100   # Whisper: 16000 Hz / salto de 160 amostras
-JANELA_FRAMES = 3000       # janela de 30 s
-TOKEN_TEMPO_INICIAL = modelo_whisper.dims.n_vocab - 1501  # id do token <|0.00|> (os 1501 últimos ids são tempos)
+JANELA_SEGUNDOS = 30       # o Whisper processa o áudio em janelas de 30 s
 INICIO_TRANSCRICAO = 5     # a transcrição ocupa de 5% a 90% da barra
 FIM_TRANSCRICAO = 90
 
-# Ritmo da transcrição nesta máquina (segundos por frame de áudio). Começa com um
-# palpite pelo tipo de dispositivo e é recalibrado com o tempo real de cada
-# transcrição concluída, então as próximas barras ficam cada vez mais fiéis.
-_dispositivo = getattr(getattr(modelo_whisper, "device", None), "type", "cpu")
-_RITMO = {"segundos_por_frame": 0.001 if _dispositivo == "cuda" else 0.008, "calibrado": False}
+# Ritmo desta máquina: segundos de processamento por segundo de áudio. Começa
+# com um palpite pelo tipo de dispositivo e é recalibrado com o tempo real de
+# cada transcrição concluída, então as próximas barras ficam cada vez mais fiéis.
+_RITMO = {"segundos_por_audio": 0.03 if DISPOSITIVO == "cuda" else 0.3, "calibrado": False}
 
 
 class _Acompanhamento:
@@ -64,11 +90,10 @@ class _Acompanhamento:
         self.etapa = "Iniciando..."
         self.fixo = 0.0             # percentual das etapas fora da transcrição
         self.transcrevendo = False
-        self.total = 0              # frames de áudio a transcrever
-        self.base = 0               # frames de janelas já concluídas
-        self.dentro = 0.0           # segundos já alcançados na janela atual (marcas de tempo)
+        self.duracao = 0.0          # duração total do áudio (s)
+        self.alcancado = 0.0        # segundos de áudio já transcritos (fim do último trecho)
         self.inicio = 0.0           # quando a transcrição começou
-        self.inicio_janela = 0.0    # quando a janela atual começou
+        self.ultimo_avanco = 0.0    # quando chegou o último trecho
         self.maior = 0.0            # a barra nunca anda para trás
 
     def definir(self, etapa: str, fixo: float):
@@ -76,90 +101,89 @@ class _Acompanhamento:
         self.fixo = fixo
         self.transcrevendo = False
 
+    def iniciar_transcricao(self, duracao: float):
+        agora = time.monotonic()
+        self.duracao = duracao
+        self.alcancado = 0.0
+        self.inicio = self.ultimo_avanco = agora
+        self.etapa = "Transcrevendo sua voz"
+        self.transcrevendo = True
+
+    def avancar(self, fim_do_trecho: float):
+        if fim_do_trecho > self.alcancado:
+            self.alcancado = min(fim_do_trecho, self.duracao)
+            self.ultimo_avanco = time.monotonic()
+
     def registrar_ritmo(self):
         """Ao fim da transcrição, guarda o ritmo real para calibrar as próximas barras."""
-        if not self.total or not self.inicio:
+        if not self.duracao or not self.inicio:
             return
-        medido = (time.monotonic() - self.inicio) / self.total
+        medido = (time.monotonic() - self.inicio) / self.duracao
         if medido <= 0:
             return
         if _RITMO["calibrado"]:
-            _RITMO["segundos_por_frame"] = 0.5 * _RITMO["segundos_por_frame"] + 0.5 * medido
+            _RITMO["segundos_por_audio"] = 0.5 * _RITMO["segundos_por_audio"] + 0.5 * medido
         else:
-            _RITMO["segundos_por_frame"] = medido
+            _RITMO["segundos_por_audio"] = medido
             _RITMO["calibrado"] = True
 
     def percentual(self) -> float:
-        if not self.transcrevendo or not self.total:
+        if not self.transcrevendo or not self.duracao:
             valor = self.fixo
         else:
-            decorrido = time.monotonic() - self.inicio_janela
-            tamanho = min(JANELA_FRAMES, self.total - self.base)  # a última janela pode ser menor
-            medido = self.dentro * FRAMES_POR_SEGUNDO              # âncora real: marcas de tempo
-            if self.base > 0:
-                # ritmo real desta transcrição, medido nas janelas já concluídas
-                segundos_por_frame = (self.inicio_janela - self.inicio) / self.base
+            if self.alcancado > 0:
+                # ritmo real desta transcrição, medido até o último trecho recebido
+                ritmo = (self.ultimo_avanco - self.inicio) / self.alcancado
             else:
-                segundos_por_frame = _RITMO["segundos_por_frame"]  # ritmo calibrado nas transcrições anteriores
-            tempo_esperado = segundos_por_frame * tamanho
-            andamento = decorrido / tempo_esperado if tempo_esperado > 0 else 0
-            # linear até 85% da janela; depois desacelera sem nunca parar (a janela pode demorar mais que o previsto)
-            if andamento <= 0.85:
-                estimado = andamento * tamanho
+                ritmo = _RITMO["segundos_por_audio"]
+            decorrido = time.monotonic() - self.ultimo_avanco
+            estimado = decorrido / ritmo if ritmo > 0 else 0.0  # segundos de áudio processados desde o último trecho
+            # linear até 85% da janela; depois desacelera sem nunca parar
+            if estimado <= 0.85 * JANELA_SEGUNDOS:
+                avanco = estimado
             else:
-                estimado = (0.85 + 0.10 * (1 - math.exp(-(andamento - 0.85) / 0.5))) * tamanho
-            dentro_da_janela = min(0.95 * tamanho, max(medido, estimado))
-            fracao = (self.base + dentro_da_janela) / self.total
+                excesso = estimado - 0.85 * JANELA_SEGUNDOS
+                avanco = (0.85 + 0.10 * (1 - math.exp(-excesso / (0.5 * JANELA_SEGUNDOS)))) * JANELA_SEGUNDOS
+            restante = max(0.0, self.duracao - self.alcancado)
+            avanco = min(avanco, 0.95 * restante)
+            fracao = (self.alcancado + avanco) / self.duracao
             valor = INICIO_TRANSCRICAO + (FIM_TRANSCRICAO - INICIO_TRANSCRICAO) * fracao
         self.maior = max(self.maior, valor)
         return round(self.maior, 1)
 
 
-class _BarraComProgresso(_tqdm.tqdm):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        acompanhamento = getattr(_contexto, "acompanhamento", None)
+def transcrever(caminho: str, idioma: Optional[str] = None,
+                acompanhamento: Optional[_Acompanhamento] = None) -> str:
+    """Transcreve o áudio e devolve o texto. Se receber um `acompanhamento`,
+    atualiza a barra de progresso a cada trecho transcrito."""
+    trechos, info = modelo_whisper.transcribe(
+        caminho,
+        language=idioma,                   # fixa o idioma: pula a detecção e evita errar o idioma
+        beam_size=BEAM_SIZE,
+        condition_on_previous_text=False,  # evita o loop de repetição entre janelas
+        compression_ratio_threshold=2.2,   # mais sensível a detectar repetição e tentar de novo
+        vad_filter=USAR_VAD,
+    )
+    if acompanhamento is not None:
+        acompanhamento.iniciar_transcricao(info.duration)
+
+    partes = []
+    # `trechos` é um gerador: a transcrição de verdade acontece enquanto
+    # percorremos ele, e é aqui que a barra anda.
+    for trecho in trechos:
+        partes.append(trecho.text.strip())
         if acompanhamento is not None:
-            agora = time.monotonic()
-            acompanhamento.total = self.total or 0
-            acompanhamento.base = 0
-            acompanhamento.dentro = 0.0
-            acompanhamento.inicio = acompanhamento.inicio_janela = agora
-            acompanhamento.etapa = "Transcrevendo sua voz"
-            acompanhamento.transcrevendo = True
-
-    def update(self, n=1):
-        retorno = super().update(n)
-        acompanhamento = getattr(_contexto, "acompanhamento", None)
-        if acompanhamento is not None:
-            acompanhamento.base = self.n                      # janelas já concluídas
-            acompanhamento.dentro = 0.0                       # começa a próxima janela
-            acompanhamento.inicio_janela = time.monotonic()
-        return retorno
-
-
-def _acompanhar_decodificador(modulo, argumentos, saida):
-    acompanhamento = getattr(_contexto, "acompanhamento", None)
-    if acompanhamento is None:
-        return
-    try:
-        ultimo_token = argumentos[0][0, -1].item()
-        if ultimo_token >= TOKEN_TEMPO_INICIAL:
-            segundos = (ultimo_token - TOKEN_TEMPO_INICIAL) * 0.02
-            if segundos > acompanhamento.dentro:  # nunca recua (o Whisper às vezes decodifica de novo)
-                acompanhamento.dentro = segundos
-    except Exception:
-        pass  # acompanhar o progresso nunca pode derrubar a transcrição
-
-
-importlib.import_module("whisper.transcribe").tqdm = types.SimpleNamespace(tqdm=_BarraComProgresso)
-modelo_whisper.decoder.register_forward_hook(_acompanhar_decodificador)
+            acompanhamento.avancar(trecho.end)
+    return " ".join(p for p in partes if p)
 
 
 def normalizar(texto: str) -> str:
     texto = texto.lower()
-    texto = re.sub(r'[^\w\sáàâãéèêíïóôõöúçñ]', '', texto)
-    texto = re.sub(r'\s+', ' ', texto).strip()
+    # tira acentos (á -> a, ç -> c, ñ -> n...) para "voce" e "você" contarem como iguais
+    texto = unicodedata.normalize("NFKD", texto)
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    texto = re.sub(r"[^\w\s]", "", texto)
+    texto = re.sub(r"\s+", " ", texto).strip()
     return texto
 
 
@@ -189,7 +213,12 @@ def colapsar_repeticoes(texto: str, max_repeticoes: int = 3) -> str:
 
 @app.get("/")
 def home():
-    return {"status": "SingAI backend rodando"}
+    return {
+        "status": "SingAI backend rodando",
+        "modelo": MODELO_NOME,
+        "dispositivo": DISPOSITIVO,
+        "computacao": TIPO_COMPUTACAO,
+    }
 
 
 @app.post("/gravar")
@@ -200,11 +229,12 @@ async def receber_audio(audio: UploadFile = File(...)):
     return {"mensagem": "Áudio recebido com sucesso", "arquivo": audio.filename}
 
 
+# `def` (e não `async def`) para o FastAPI rodar numa thread separada e não
+# travar o servidor enquanto o Whisper transcreve.
 @app.post("/transcrever")
-async def transcrever_audio(nome_arquivo: str):
+def transcrever_audio(nome_arquivo: str, idioma: Optional[str] = None):
     caminho = os.path.join("audios", nome_arquivo)
-    resultado = modelo_whisper.transcribe(caminho)
-    return {"arquivo": nome_arquivo, "transcricao": resultado["text"]}
+    return {"arquivo": nome_arquivo, "transcricao": transcrever(caminho, idioma)}
 
 
 @app.get("/progresso/{id_tarefa}")
@@ -223,7 +253,6 @@ def pontuar(nome_arquivo: str, musica_id: str, usuario: str, id_tarefa: Optional
     acompanhamento = _Acompanhamento()
     if id_tarefa:
         PROGRESSO[id_tarefa] = acompanhamento
-    _contexto.acompanhamento = acompanhamento
 
     try:
         caminho_audio = os.path.join("audios", nome_arquivo)
@@ -234,14 +263,11 @@ def pontuar(nome_arquivo: str, musica_id: str, usuario: str, id_tarefa: Optional
 
         acompanhamento.definir("Carregando áudio", 3)
 
-        # A barra passa a ser calculada pelo _Acompanhamento assim que o Whisper começa a transcrever
-        resultado = modelo_whisper.transcribe(
-            caminho_audio,
-            condition_on_previous_text=False,  # evita o loop de repetição entre janelas
-            compression_ratio_threshold=2.2,   # mais sensível a detectar repetição e tentar de novo
-            verbose=False,                     # liga a barra interna de progresso do Whisper
-        )
-        transcricao = resultado["text"]
+        # Idioma da música ('pt' ou 'en'); None = o Whisper detecta sozinho
+        idioma = database.obter_idioma(musica_id)
+
+        # A barra passa a ser calculada pelo _Acompanhamento assim que a transcrição começa
+        transcricao = transcrever(caminho_audio, idioma, acompanhamento)
 
         acompanhamento.registrar_ritmo()
         acompanhamento.definir("Comparando com a letra", FIM_TRANSCRICAO)
@@ -259,13 +285,14 @@ def pontuar(nome_arquivo: str, musica_id: str, usuario: str, id_tarefa: Optional
         return {
             "usuario": usuario,
             "musica_id": musica_id,
+            "idioma": idioma,
+            "modelo": MODELO_NOME,
             "transcricao": transcricao,
             "letra_referencia": letra_referencia,
             "wer": erro,
             "pontuacao": pontuacao
         }
     finally:
-        _contexto.acompanhamento = None
         if id_tarefa:
             PROGRESSO.pop(id_tarefa, None)
 

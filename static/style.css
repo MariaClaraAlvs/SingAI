@@ -157,6 +157,17 @@ body {
   flex-shrink: 0;
 }
 
+/* LATERAIS FIXAS NA TELA enquanto o conteúdo do meio rola.
+   Precisa vir DEPOIS da regra "position: relative" acima para sobrescrevê-la. */
+.sidebar,
+.painel-direito {
+  position: sticky;
+  top: 20px;                     /* mesma folga do padding do body */
+  align-self: flex-start;        /* sem isso elas esticam e não têm onde "grudar" */
+  height: calc(100vh - 40px);    /* ocupa a altura da janela */
+  overflow-y: auto;              /* se o conteúdo for maior que a tela, rola por dentro */
+}
+
 .logo {
   display: flex;
   flex-direction: column;
@@ -210,8 +221,19 @@ body {
 /* CONTEÚDO PRINCIPAL */
 .main {
   flex: 1;
+  height: calc(100vh - 40px);
+  min-height: 0;
+  align-self: flex-start;
   padding: 35px 40px;
   overflow-y: auto;
+
+  /* Mantém a rolagem pelo mouse e teclado, mas esconde a barra visual. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.main::-webkit-scrollbar {
+  display: none;
 }
 
 /* SISTEMA DE TELAS (Home / Perfil / Ranking) */
@@ -430,13 +452,13 @@ body {
 .historico-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 0;
+  gap: 14px;
+  padding: 17px 0;
 }
 
 .historico-capa {
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
   border-radius: 10px;
   display: flex;
   align-items: center;
@@ -459,10 +481,10 @@ body {
 }
 
 .barra {
-  height: 5px;
+  height: 6px;
   border-radius: 10px;
   background: var(--azul-50);
-  margin-top: 5px;
+  margin-top: 8px;
   overflow: hidden;
 }
 
