@@ -731,6 +731,24 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .modal-palco .fechar-palco:hover { background: rgba(255,255,255,0.18); }
 
+.modal-nome .fechar-palco {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.08);
+  color: var(--branco);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+}
+
+.modal-nome .fechar-palco:hover { background: rgba(255,255,255,0.18); }
+
 .palco-cabecalho {
   display: flex;
   align-items: center;
@@ -1238,6 +1256,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 /* ---------- MODAL "QUEM VAI CANTAR" ---------- */
 
 .modal-nome {
+  position: relative;
   max-width: 380px;
   background: linear-gradient(160deg, var(--azul-900), #0A1530 70%);
   color: var(--branco);
