@@ -7,6 +7,19 @@ let blobPendente = null;
 let nomeArquivoPendente = "";
 let nomeUsuarioAtual = "";
 let musicaPendenteAposNome = null;
+let streamMicrofone = null;
+
+async function prepararMicrofone() {
+  // Pede o microfone com antecedência (ao abrir o palco), não só no clique de "Gravar".
+  // Isso dá tempo do cancelamento de eco/supressão de ruído do navegador calibrar
+  // ANTES da pessoa começar a cantar, em vez de "comer" o início de cada gravação.
+  if (streamMicrofone) return;
+  try {
+    streamMicrofone = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (erro) {
+    console.warn("Não foi possível preparar o microfone com antecedência:", erro);
+  }
+}
 
 function classeCor(index) {
   return `c${index % 5}`;
@@ -237,6 +250,8 @@ function abrirModal(musica) {
     player.removeEventListener("ended", sincronizarIconesEDisco);
     player.addEventListener("ended", sincronizarIconesEDisco);
   }
+
+  prepararMicrofone();
 }
 
 function fecharModal() {
@@ -247,11 +262,20 @@ function fecharModal() {
     player.pause();
     player.currentTime = 0;
   }
+
+  if (streamMicrofone) {
+    streamMicrofone.getTracks().forEach((faixa) => faixa.stop());
+    streamMicrofone = null;
+  }
 }
 
 async function iniciarGravacao() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  mediaRecorder = new MediaRecorder(stream);
+  // Reaproveita o stream já aberto (pedido quando o palco abriu). Só pede de novo
+  // se por algum motivo ainda não existir — ex: usuário negou permissão e aceitou depois.
+  if (!streamMicrofone) {
+    await prepararMicrofone();
+  }
+  mediaRecorder = new MediaRecorder(streamMicrofone);
   audioChunks = [];
 
   mediaRecorder.ondataavailable = (evento) => {
