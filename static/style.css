@@ -22,12 +22,13 @@
 
 body {
   background: var(--azul-50);
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;      /* no celular, descontando a barra do navegador */
   display: flex;
   gap: 20px;
   padding: 20px;
   position: relative;
-  overflow-x: hidden;
+  overflow: hidden;    /* a página não rola: só o miolo do .main rola (veja abaixo) */
 }
 
 /* TELA DE ABERTURA */
@@ -157,15 +158,11 @@ body {
   flex-shrink: 0;
 }
 
-/* LATERAIS FIXAS NA TELA enquanto o conteúdo do meio rola.
-   Precisa vir DEPOIS da regra "position: relative" acima para sobrescrevê-la. */
+/* Layout "app": o body tem altura fixa e os três painéis ocupam essa altura (flex stretch).
+   Nada na página rola; cada painel rola por dentro, se o conteúdo for maior que a tela. */
 .sidebar,
 .painel-direito {
-  position: sticky;
-  top: 20px;                     /* mesma folga do padding do body */
-  align-self: flex-start;        /* sem isso elas esticam e não têm onde "grudar" */
-  height: calc(100vh - 40px);    /* ocupa a altura da janela */
-  overflow-y: auto;              /* se o conteúdo for maior que a tela, rola por dentro */
+  overflow-y: auto;
 }
 
 .logo {
@@ -221,8 +218,12 @@ body {
 /* CONTEÚDO PRINCIPAL */
 .main {
   flex: 1;
+  min-width: 0;
+  min-height: 0;       /* permite ao flex item encolher e rolar por dentro */
   padding: 35px 40px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--azul-100) transparent;
 }
 
 /* SISTEMA DE TELAS (Home / Perfil / Ranking) */
@@ -1125,9 +1126,13 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 .estrela {
   position: relative;
   display: block;
-  flex: 0 0 var(--estrela-tamanho);
-  width: var(--estrela-tamanho);
-  height: var(--estrela-tamanho);
+  flex: 0 1 var(--estrela-tamanho);   /* pode encolher se faltar espaço, em vez de vazar do card */
+  min-width: 0;
+  max-width: var(--estrela-tamanho);
+  aspect-ratio: 1 / 1;
+  /* O brilho fica AQUI (no pai), seguindo o contorno da estrela. Se ficasse dentro do
+     elemento recortado, o recorte cortava o brilho numa caixa retangular. */
+  filter: drop-shadow(0 3px 8px rgba(246, 196, 69, 0.35));
 }
 
 .estrela-base {
@@ -1145,21 +1150,20 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   filter: grayscale(1) brightness(1.8);
 }
 
+/* A estrela amarela tem sempre o tamanho inteiro; a animação só "revela" ela da
+   esquerda para a direita com clip-path (o JS troca o valor para o % da nota). */
 .estrela-preenchida {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 0;
-  overflow: hidden;
-  transition: width 1.15s cubic-bezier(0.2, 0.75, 0.25, 1);
+  inset: 0;
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 1.15s cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
 .estrela-preenchida img {
   display: block;
-  width: var(--estrela-tamanho);
-  height: var(--estrela-tamanho);
-  max-width: none;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
-  filter: drop-shadow(0 3px 8px rgba(246,196,69,0.35));
 }
 
 .resultado-rodape {

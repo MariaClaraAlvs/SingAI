@@ -309,7 +309,7 @@ function estrelasHTML(pontuacao) {
         <span
           class="estrela-preenchida"
           data-largura="${percentual}"
-          style="width:0%; transition-delay:${i * 130}ms"
+          style="transition-delay:${i * 130}ms"
         ><img src="/static/estrela-singai.png" alt=""></span>
       </span>
     `;
@@ -379,7 +379,7 @@ function exibirTelaResultado(resultado) {
   // Anima o preenchimento das estrelas depois que elas aparecem vazias.
   requestAnimationFrame(() => {
     estrelasContainer.querySelectorAll(".estrela-preenchida").forEach((estrela) => {
-      estrela.style.width = `${estrela.dataset.largura}%`;
+      estrela.style.clipPath = `inset(0 ${100 - Number(estrela.dataset.largura)}% 0 0)`;
     });
   });
 
@@ -554,6 +554,9 @@ function descartarGravacao() {
 /* ---------- NAVEGAÇÃO ENTRE TELAS ---------- */
 
 function trocarView(nomeView) {
+  const miolo = document.querySelector(".main");
+  if (miolo) miolo.scrollTop = 0;  // quem rola agora é o .main, não a janela
+
   document.querySelectorAll(".view").forEach((view) => {
     view.classList.toggle("view-ativa", view.id === `view-${nomeView}`);
   });
