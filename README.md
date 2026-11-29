@@ -21,6 +21,7 @@ Documentação do projeto: como configurar o ambiente, rodar o servidor e o que 
         ├── style.css           → visual (paleta azul/branco, telas, modal, tela de resultado)
         ├── app.js              → lógica da interface (gravação, catálogo, sincronia, resultado)
         ├── logo_singai.png     → logo usada no sidebar e na tela de abertura
+        ├── estrela.png         → imagem da estrela usada na pontuação da tela de resultado
         └── capas/              → capas das músicas do catálogo (.jpg, mesmo slug do áudio)
 
 Atenção pra não confundir: `musicas/` guarda os MP3s originais do catálogo; `audios/` guarda as gravações que os próprios usuários fazem ao cantar.
