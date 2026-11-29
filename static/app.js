@@ -197,11 +197,18 @@ function confirmarNomeEAbrirPalco() {
 
 function trocarNome() {
   musicaPendenteAposNome = document.getElementById("listaMusicas").value || musicaSelecionada;
+  fecharModal(); // fecha o palco antes de pedir o nome novo, pra não ficar modal em cima de modal
+
   const campo = document.getElementById("campoNomeEntrada");
   campo.value = nomeUsuarioAtual;
   document.getElementById("modalNomeFundo").classList.add("aberto");
   campo.focus();
   campo.select();
+}
+
+function fecharModalNome() {
+  document.getElementById("modalNomeFundo").classList.remove("aberto");
+  musicaPendenteAposNome = null;
 }
 
 function abrirModal(musica) {
@@ -819,6 +826,7 @@ document.getElementById("campoNomeEntrada").addEventListener("keydown", (evento)
   if (evento.key === "Enter") confirmarNomeEAbrirPalco();
 });
 document.getElementById("btnTrocarNome").addEventListener("click", trocarNome);
+document.getElementById("fecharModalNome").addEventListener("click", fecharModalNome);
 document.getElementById("fecharModal").addEventListener("click", fecharModal);
 document.getElementById("btnPlayPause").addEventListener("click", alternarPlayPause);
 document.getElementById("btnUsarGravacao").addEventListener("click", confirmarEnvio);
