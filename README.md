@@ -9,10 +9,11 @@ Documentação do projeto: como configurar o ambiente, rodar o servidor e o que 
     ├── database.py            → funções de acesso ao banco de dados (SQLite)
     ├── singai.db              → arquivo do banco de dados (criado automaticamente)
     ├── importar_musicas.py    → script que popula/atualiza a tabela `musicas` a partir de musicas/ e letras/
-    ├── musicas/                → MP3s originais do catálogo (o que a pessoa vai cantar em cima)
+    ├── definir_idiomas.py     → script que define o idioma (coluna `idioma`) de cada música do catálogo
+    ├── musicas/               → MP3s originais do catálogo (o que a pessoa vai cantar em cima)
     ├── audios/                → áudios gravados pelos usuários
     ├── letras/                → letras de referência de cada música (.txt), usadas no cálculo do WER
-    ├── sincronia/              → um .json por música com os tempos de cada linha da letra, usado pro teleprompter em tempo real
+    ├── sincronia/             → um .json por música com os tempos de cada linha da letra, usado pro teleprompter em tempo real
     ├── docs/
     │   └── database-schema.svg → diagrama do banco de dados (usado no README)
     └── static/
@@ -36,7 +37,7 @@ uvicorn main:app --reload
 
 - `cd ~/singai` → entra na pasta do projeto (confira que não está dentro de `static/` ou de outra subpasta — já aconteceu de o `uvicorn` falhar por isso).
 - `source venv/bin/activate` → ativa o ambiente virtual (o terminal passa a mostrar `(venv)` no início da linha).
-- `uvicorn main:app --reload` → sobe o servidor. Ele carrega o modelo Whisper na inicialização, então pode demorar alguns segundos até aparecer `Application startup complete`.
+- `uvicorn main:app --reload` → sobe o servidor. Ele carrega o modelo de transcrição (faster-whisper) na inicialização, então pode demorar alguns segundos até aparecer `Application startup complete`.
 
 Depois disso, acessar no navegador:
 
@@ -56,7 +57,7 @@ Instaladas dentro do venv com `pip install`:
 | `fastapi` | Framework do backend |
 | `uvicorn` | Servidor que roda a aplicação FastAPI |
 | `python-multipart` | Necessário para receber upload de arquivos (áudio) |
-| `openai-whisper` | Transcrição de voz para texto |
+| `faster-whisper` | Transcrição de voz para texto (substituiu o `openai-whisper`; mesma família de modelos, com inferência mais rápida) |
 | `jiwer` | Cálculo do WER (Word Error Rate), usado na pontuação |
 
 Também é necessário ter o **ffmpeg** instalado no sistema (não é pacote Python):
@@ -71,8 +72,10 @@ Se precisar reinstalar tudo do zero em outra máquina:
 cd ~/singai
 python3 -m venv venv
 source venv/bin/activate
-pip install fastapi uvicorn python-multipart openai-whisper jiwer
+pip install fastapi uvicorn python-multipart faster-whisper jiwer
 ```
+
+> **Atenção:** se o `venv` ainda tiver o `openai-whisper` instalado de antes, ele não atrapalha, mas não é mais usado. Quem clonar o projeto agora só precisa do `faster-whisper`.
 
 ## 4. Rotas da API (backend)
 
@@ -84,14 +87,16 @@ pip install fastapi uvicorn python-multipart openai-whisper jiwer
 | `/musica-audio/{musica_id}` | GET | Entrega o MP3 original do catálogo (pasta `musicas/`), pra tocar no palco |
 | `/sincronia/{musica_id}` | GET | Devolve os tempos de cada linha da letra (lê `sincronia/{musica_id}.json`); se não existir, devolve lista vazia sem erro |
 | `/gravar` | POST | Recebe um arquivo de áudio e salva em `audios/` |
-| `/transcrever` | POST | Transcreve um áudio já salvo, usando Whisper (parâmetro: `nome_arquivo`) |
+| `/transcrever` | POST | Transcreve um áudio já salvo, usando faster-whisper (parâmetro: `nome_arquivo`) |
 | `/pontuar` | POST | Transcreve o áudio, compara com a letra da música e calcula a pontuação (parâmetros: `nome_arquivo`, `musica_id`, `usuario`) |
 | `/historico` | GET | Lista as últimas performances registradas (parâmetros opcionais: `usuario`, `limite`, padrão 5) |
 | `/ranking` | GET | Lista a melhor pontuação de cada usuário (parâmetro opcional: `limite`, padrão 10) |
 
 **Detalhes importantes do `/pontuar`:**
-- Usa o modelo Whisper carregado uma vez na inicialização do servidor.
-- A chamada ao Whisper usa `condition_on_previous_text=False` e `compression_ratio_threshold=2.2` — isso evita um loop de repetição conhecido do modelo (ele pode travar repetindo um trecho da letra dezenas de vezes, principalmente em refrões repetidos de verdade na música). Como rede de segurança extra, a transcrição passa por `colapsar_repeticoes()` antes do cálculo do WER, que corta qualquer sequência de mais de 3 repetições seguidas da mesma palavra.
+- Usa o modelo faster-whisper carregado uma vez na inicialização do servidor.
+- **Idioma por música:** o idioma da transcrição não é mais detectado automaticamente. O catálogo mistura músicas em português e em inglês, então o `/pontuar` lê a coluna `idioma` da tabela `musicas` e repassa esse idioma ao modelo, o que evita que ele "adivinhe" o idioma errado e transcreva lixo. Os idiomas são preenchidos pelo `definir_idiomas.py` (ver seção 5.6).
+- A chamada de transcrição usa `condition_on_previous_text=False` e `compression_ratio_threshold=2.2` — isso evita um loop de repetição conhecido do modelo (ele pode travar repetindo um trecho da letra dezenas de vezes, principalmente em refrões repetidos de verdade na música). Como rede de segurança extra, a transcrição passa por `colapsar_repeticoes()` antes do cálculo do WER, que corta qualquer sequência de mais de 3 repetições seguidas da mesma palavra.
+- No faster-whisper a transcrição devolve os trechos de forma preguiçosa (um gerador de segmentos), então o texto final é montado juntando os segmentos antes da normalização.
 - Antes de calcular o WER, o texto é normalizado (minúsculas, sem pontuação) para que maiúsculas/vírgulas não prejudiquem a pontuação injustamente.
 - A pontuação é calculada como `(1 - WER) * 100`, arredondada em 2 casas decimais.
 
@@ -114,6 +119,7 @@ Criado com SQLite (`singai.db`, na raiz do projeto).
 | `caminho_audio` | TEXT | Caminho do MP3 original em `musicas/` |
 | `caminho_letra` | TEXT | Caminho do `.txt` da letra em `letras/` (pode ficar em branco até a letra ser adicionada) |
 | `ativa` | INTEGER | `1` = aparece no catálogo, `0` = "soft delete" (ver seção 5.5) |
+| `idioma` | TEXT | Idioma da música (ex: `pt`, `en`), repassado ao modelo na transcrição (ver seção 5.6) |
 
 ### 5.3 Tabela `performances`
 | Coluna | Tipo | Descrição |
@@ -122,7 +128,7 @@ Criado com SQLite (`singai.db`, na raiz do projeto).
 | `usuario_id` | INTEGER | Chave estrangeira → `usuarios.id` |
 | `musica_id` | INTEGER | Chave estrangeira → `musicas.id` |
 | `arquivo_audio` | TEXT | Nome do arquivo salvo em `audios/` |
-| `transcricao` | TEXT | Texto transcrito pelo Whisper |
+| `transcricao` | TEXT | Texto transcrito pelo modelo |
 | `pontuacao` | REAL | Nota calculada (0 a 100) |
 | `data` | TEXT | Data/hora do registro (preenchida automaticamente) |
 
@@ -142,14 +148,22 @@ Script separado (fora do `main.py`) que sincroniza a tabela `musicas` com o que 
 
 > **Nota sobre nomenclatura:** o `musica_id` que circula pelo `main.py` e pelo `app.js` é o *slug* do arquivo (ex: `"cachimbodapaz"`), não o `id` numérico da tabela `musicas`. A rota `/musicas` já faz essa ponte: busca os dados na tabela, mas devolve pro frontend o slug derivado de `caminho_audio` como `id`.
 
+### 5.6 Idioma de cada música (`definir_idiomas.py`)
+Como o catálogo tem músicas em português e em inglês, deixar o modelo detectar o idioma sozinho fazia ele errar em alguns trechos (principalmente com pouca voz ou muito ruído). A solução foi guardar o idioma de cada música no banco e repassá-lo ao modelo:
+- A tabela `musicas` ganhou a coluna `idioma`.
+- O script `definir_idiomas.py` preenche essa coluna para cada música do catálogo.
+- Uso: `python definir_idiomas.py`, com o venv ativado, na raiz do projeto. Rodar de novo sempre que adicionar uma música nova ao catálogo (depois do `importar_musicas.py`).
+- Como o `singai.db` é versionado no Git, depois de rodar o script lembre de dar `git add`/`commit`/`push` pra dupla receber os idiomas atualizados (e atenção ao conflito do banco, seção 9.5).
+
 ## 6. Catálogo de músicas
 
 Pra adicionar/trocar uma música:
 1. Coloque o MP3 em `musicas/` e, se tiver, a letra em `letras/` — ambos com o mesmo nome de arquivo (slug: minúsculo, sem espaço).
 2. (Opcional) adicione título/artista bonitos em `INFO_MUSICAS`, dentro de `importar_musicas.py`.
 3. Rode `python importar_musicas.py`.
-4. Se quiser a capa aparecendo no catálogo, salve a imagem em `static/capas/{slug}.jpg` — se não existir, a interface cai automaticamente num fallback com a primeira letra do título.
-5. Pra sincronizar a letra em tempo real (linha destacada enquanto a música toca), crie `sincronia/{slug}.json` — veja a seção 7.3.
+4. Defina o idioma da música rodando `python definir_idiomas.py` (ver seção 5.6).
+5. Se quiser a capa aparecendo no catálogo, salve a imagem em `static/capas/{slug}.jpg` — se não existir, a interface cai automaticamente num fallback com a primeira letra do título.
+6. Pra sincronizar a letra em tempo real (linha destacada enquanto a música toca), crie `sincronia/{slug}.json` — veja a seção 7.3.
 
 ## 7. Interface web
 
@@ -166,25 +180,28 @@ Pra adicionar/trocar uma música:
 - **Modal "Quem vai cantar?":** aparece uma vez por sessão, antes do palco, pedindo o nome de quem vai cantar. Depois disso o nome fica guardado em memória (`nomeUsuarioAtual`) e os próximos cliques vão direto pro palco; dá pra trocar o nome a qualquer momento pelo link "trocar" dentro do palco.
 - **Modal "palco" (gravação):** tela escura e imersiva, diferente do resto do app (clara). Mostra capa/título/artista da música, a letra sincronizada com rolagem automática até a linha atual, um disco de vinil que gira enquanto o instrumental toca, e o botão de play/pause customizado pro instrumental (os controles nativos do `<audio>` ficam escondidos).
   - O instrumental **não toca sozinho** ao abrir o modal — só começa quando o usuário aperta "Gravar" (nesse momento ele reinicia do zero, sincronizado com o início da gravação). Para automaticamente ao apertar "Parar", ao confirmar o envio ou ao descartar a gravação.
-  - Depois de parar de gravar, aparece uma **confirmação com prévia**: o usuário ouve o que gravou e escolhe "Usar essa gravação" (só aí processa) ou "Gravar de novo" (descarta sem gastar chamada nenhuma ao Whisper).
-- **Tela de resultado:** uma tela separada (não é mais texto dentro do modal) que aparece depois da pontuação ser calculada. Mostra porcentagem grande, estrelas (0 a 5, com meia-estrela), uma mensagem curta e descontraída (sem emoji, tom leve em vez de "frase de efeito") e a transcrição do Whisper dividida em linhas (divisão cosmética, feita por pontuação do texto — o Whisper não devolve linhas de verdade). Botões: "Tentar novamente" (reabre o palco na mesma música), "Ver histórico" (vai pro Perfil já preenchido com o nome atual) e "Compartilhar resultado" (usa a API nativa de compartilhamento do navegador, com fallback de copiar texto).
+  - Depois de parar de gravar, aparece uma **confirmação com prévia**: o usuário ouve o que gravou e escolhe "Usar essa gravação" (só aí processa) ou "Gravar de novo" (descarta sem gastar nenhuma transcrição).
+- **Tela de resultado:** uma tela separada (não é mais texto dentro do modal) que aparece depois da pontuação ser calculada. Mostra porcentagem grande, estrelas (0 a 5, com meia-estrela), uma mensagem curta e descontraída (sem emoji, tom leve em vez de "frase de efeito") e a transcrição dividida em linhas (divisão cosmética, feita por pontuação do texto — o modelo não devolve linhas de verdade). Botões: "Tentar novamente" (reabre o palco na mesma música), "Ver histórico" (vai pro Perfil já preenchido com o nome atual) e "Compartilhar resultado" (usa a API nativa de compartilhamento do navegador, com fallback de copiar texto).
 
 ### 7.3 Letra sincronizada (teleprompter)
-Como os áudios em `musicas/` são o *instrumental* (sem vocal), não dá pra usar o Whisper pra alinhar a letra automaticamente — não existe voz nenhuma pra transcrever. A sincronização é **manual**:
+Como os áudios em `musicas/` são o *instrumental* (sem vocal), não dá pra usar o modelo de transcrição pra alinhar a letra automaticamente — não existe voz nenhuma pra transcrever. A sincronização é **manual**:
 - Cada música pode ter um `sincronia/{slug}.json` com uma lista de `{ "tempo": <segundos>, "texto": "<linha>" }`.
 - O `app.js` busca esse arquivo ao abrir o palco e destaca a linha certa conforme o `currentTime` do player, rolando automaticamente pra ela ficar sempre visível.
 - Música sem esse arquivo simplesmente não mostra letra sincronizada (sem erro).
 - Existe uma ferramenta separada (fora do repositório, publicada como artifact) pra gerar esse JSON: sobe o MP3, cola a letra linha por linha, e vai apertando Espaço no momento certo de cada linha enquanto a música toca — no final gera o JSON pronto pra salvar em `sincronia/`.
 
 ## 8. Decisões já tomadas (para não esquecer o "porquê")
-- **MVP primeiro, CREPE depois:** fluxo completo de texto (Whisper + comparação com a letra) antes de somar afinação.
+- **MVP primeiro:** fluxo completo de texto (transcrição + comparação com a letra) antes de qualquer outra coisa.
+- **Sem pontuação de afinação (CREPE descartado):** a ideia original previa somar a afinação com o CREPE, mas decidimos não implementar. A nota do SingAI é só a fidelidade da letra cantada (WER).
+- **faster-whisper em vez de openai-whisper:** mantém a mesma família de modelos, mas com transcrição mais rápida, o que melhora o tempo de espera entre cantar e ver o resultado.
+- **Idioma fixado por música, não detectado automaticamente:** o catálogo mistura português e inglês; guardar o idioma na coluna `idioma` e repassá-lo ao modelo evita transcrições erradas por detecção de idioma errada.
 - **Interface web, não app nativo.**
 - **SQLite em vez de MySQL.**
 - **Git/GitHub para trabalhar em dupla/grupo** — `singai.db`, `audios/` e `musicas/` entram no Git normalmente; por serem binários, podem dar conflito se duas pessoas mexerem ao mesmo tempo (já aconteceu).
 - **Soft delete em vez de apagar música do banco:** trocar uma música no catálogo nunca deve quebrar o histórico de quem já cantou a versão antiga.
 - **Nome do usuário capturado antes do palco, não dentro dele:** decisão de UX pra deixar o fluxo de gravação mais enxuto e o nome disponível pro resto da sessão (histórico, ranking, tela de resultado) sem precisar redigitar.
 - **Instrumental nunca toca sem ação explícita do usuário:** considerado mais honesto não autoplayar ao abrir o modal; ele começa exatamente junto com o "Gravar", pra cantor e instrumental saírem sincronizados desde o primeiro segundo.
-- **Confirmação com prévia antes de processar:** gravação ruim ou errada não devia gastar uma chamada ao Whisper à toa; o usuário decide se usa ou descarta.
+- **Confirmação com prévia antes de processar:** gravação ruim ou errada não devia gastar uma transcrição à toa; o usuário decide se usa ou descarta.
 
 ## 9. Trabalhando em dupla/grupo com Git/GitHub
 
@@ -202,7 +219,7 @@ git clone https://github.com/MariaClaraAlvs/singai.git
 cd singai
 python3 -m venv venv
 source venv/bin/activate
-pip install fastapi uvicorn python-multipart openai-whisper jiwer
+pip install fastapi uvicorn python-multipart faster-whisper jiwer
 ```
 (o `venv/` não vem no clone, está no `.gitignore` — cada pessoa cria o seu próprio ambiente local)
 
@@ -238,7 +255,6 @@ Se precisar manter dados locais importantes, é mais seguro combinar com quem fe
 ## 10. Roteiro do que falta (visão geral)
 1. Completar a letra/capa que ainda faltar no catálogo.
 2. Gerar os arquivos de `sincronia/` pras músicas que ainda não têm letra sincronizada em tempo real.
-3. Integrar o CREPE para a pontuação de afinação (evolução final, conforme o relatório).
-4. Suporte a performance em duo (desenho de schema com uma tabela de participantes já discutido, mas ainda não implementado) — uníssono/alternado tende a funcionar razoavelmente com o pipeline atual; vozes simultâneas cantando partes diferentes não é confiável sem separação de fonte de áudio, considerada fora de escopo.
-5. Avaliar trocar o modelo do Whisper (testar `medium`/`small` como alternativa ao atual, pesando precisão vs. velocidade) e permitir outros idiomas além de português.
-6. Diff palavra-a-palavra (certo/errado) na tela de resultado, em vez de só a transcrição corrida — já tem um caminho desenhado (`difflib`), mas não implementado.
+3. Suporte a performance em duo (desenho de schema com uma tabela de participantes já discutido, mas ainda não implementado) — uníssono/alternado tende a funcionar razoavelmente com o pipeline atual; vozes simultâneas cantando partes diferentes não é confiável sem separação de fonte de áudio, considerada fora de escopo.
+4. Avaliar outros tamanhos de modelo (testar `medium`/`small` como alternativa ao atual, pesando precisão vs. velocidade) e permitir outros idiomas além de português e inglês.
+5. Diff palavra-a-palavra (certo/errado) na tela de resultado, em vez de só a transcrição corrida — já tem um caminho desenhado (`difflib`), mas não implementado.
