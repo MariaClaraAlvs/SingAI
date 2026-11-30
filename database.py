@@ -39,6 +39,7 @@ def criar_tabelas():
 
     # Se o singai.db já existia sem a coluna, adiciona agora
     _garantir_coluna(cursor, "musicas", "idioma", "TEXT")
+    _garantir_coluna(cursor, "musicas", "vocabulario_critico", "TEXT")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS performances (
@@ -99,6 +100,48 @@ def definir_idioma(musica_slug, idioma):
             if _slug(caminho_audio) == musica_slug:
                 cursor.execute(
                     "UPDATE musicas SET idioma = ? WHERE id = ?", (idioma, musica_id)
+                )
+                conexao.commit()
+                return True
+        return False
+    finally:
+        conexao.close()
+
+
+def obter_vocabulario_critico(musica_slug):
+    """Devolve o texto de vocabulário crítico (nomes próprios/gírias raras)
+    cadastrado pra essa música, pra usar como initial_prompt do Whisper.
+    Devolve None se a música não tiver nada cadastrado — nesse caso o
+    Whisper transcreve exatamente como antes, sem nenhum prompt."""
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "SELECT caminho_audio, vocabulario_critico FROM musicas WHERE caminho_audio IS NOT NULL"
+        )
+        for caminho_audio, vocabulario in cursor.fetchall():
+            if _slug(caminho_audio) == musica_slug:
+                return vocabulario or None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conexao.close()
+    return None
+
+
+def definir_vocabulario_critico(musica_slug, texto):
+    """Grava o vocabulário crítico da música. Devolve True se achou a música."""
+    conexao = conectar()
+    try:
+        cursor = conexao.cursor()
+        cursor.execute(
+            "SELECT id, caminho_audio FROM musicas WHERE caminho_audio IS NOT NULL"
+        )
+        for musica_id, caminho_audio in cursor.fetchall():
+            if _slug(caminho_audio) == musica_slug:
+                cursor.execute(
+                    "UPDATE musicas SET vocabulario_critico = ? WHERE id = ?",
+                    (texto, musica_id),
                 )
                 conexao.commit()
                 return True

@@ -153,17 +153,28 @@ class _Acompanhamento:
 
 
 def transcrever(caminho: str, idioma: Optional[str] = None,
-                acompanhamento: Optional[_Acompanhamento] = None) -> str:
+                acompanhamento: Optional[_Acompanhamento] = None,
+                vocabulario_critico: Optional[str] = None) -> str:
     """Transcreve o áudio e devolve o texto. Se receber um `acompanhamento`,
-    atualiza a barra de progresso a cada trecho transcrito."""
-    trechos, info = modelo_whisper.transcribe(
-        caminho,
+    atualiza a barra de progresso a cada trecho transcrito.
+
+    `vocabulario_critico`: lista de nomes próprios/gírias raras (ex: termos
+    de anime) que o Whisper não tem motivo de conhecer, usada como
+    initial_prompt SÓ nas músicas que tiverem isso cadastrado em
+    database.obter_vocabulario_critico(). Em qualquer outra música esse
+    parâmetro chega como None e o comportamento continua idêntico a antes
+    (nenhum initial_prompt é passado)."""
+    argumentos = dict(
         language=idioma,                   # fixa o idioma: pula a detecção e evita errar o idioma
         beam_size=BEAM_SIZE,
         condition_on_previous_text=False,  # evita o loop de repetição entre janelas
         compression_ratio_threshold=2.2,   # mais sensível a detectar repetição e tentar de novo
         vad_filter=USAR_VAD,
     )
+    if vocabulario_critico:
+        argumentos["initial_prompt"] = vocabulario_critico
+
+    trechos, info = modelo_whisper.transcribe(caminho, **argumentos)
     if acompanhamento is not None:
         acompanhamento.iniciar_transcricao(info.duration)
 
@@ -265,9 +276,12 @@ def pontuar(nome_arquivo: str, musica_id: str, usuario: str, id_tarefa: Optional
 
         # Idioma da música ('pt' ou 'en'); None = o Whisper detecta sozinho
         idioma = database.obter_idioma(musica_id)
+        # Vocabulário crítico (nomes próprios/gírias raras); None na imensa
+        # maioria das músicas — só "Rap da Akatsuki" tem isso cadastrado por ora
+        vocabulario_critico = database.obter_vocabulario_critico(musica_id)
 
         # A barra passa a ser calculada pelo _Acompanhamento assim que a transcrição começa
-        transcricao = transcrever(caminho_audio, idioma, acompanhamento)
+        transcricao = transcrever(caminho_audio, idioma, acompanhamento, vocabulario_critico)
 
         acompanhamento.registrar_ritmo()
         acompanhamento.definir("Comparando com a letra", FIM_TRANSCRICAO)
