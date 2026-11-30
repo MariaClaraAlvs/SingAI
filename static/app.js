@@ -82,7 +82,7 @@ async function carregarHistorico() {
     div.innerHTML = `
       ${capaHTML(item.musica_id, item.musica_id.charAt(0).toUpperCase(), index, "historico-capa")}
       <div class="historico-info">
-        <div class="historico-nome">${item.musica_id.replace(/_/g, " ")}</div>
+        <div class="historico-nome">${escaparHTML(tituloMusica(item.musica_id))}</div>
         <div style="font-size:0.75rem; opacity:0.6;">${item.usuario}</div>
         <div class="barra"><div class="barra-preenchida ${classeCor(index)}" style="width:${item.pontuacao}%"></div></div>
       </div>
@@ -117,9 +117,16 @@ function destacarLinhaAtual() {
   if (!linhasSincronia.length || !player) return;
 
   const tempoAtual = player.currentTime;
-  let indiceAtivo = 0;
+  // -1 = nenhuma linha ativa ainda (a música não chegou na hora de cantar a primeira)
+  let indiceAtivo = -1;
   for (let i = 0; i < linhasSincronia.length; i++) {
     if (tempoAtual >= linhasSincronia[i].tempo) indiceAtivo = i;
+  }
+
+  // Antes da primeira linha: nada destacado e a letra volta pro topo
+  if (indiceAtivo === -1) {
+    const container = document.getElementById("letraSincronizada");
+    if (container) container.scrollTop = 0;
   }
 
   document.querySelectorAll(".linha-letra").forEach((el, i) => {
@@ -889,5 +896,5 @@ document.getElementById("btnComecarCantar").addEventListener("click", () => {
   document.getElementById("telaAbertura").classList.add("saindo");
 });
 
-carregarMusicas();
-carregarHistorico();
+// O histórico usa os títulos do catálogo, então só carrega depois das músicas
+carregarMusicas().then(carregarHistorico);
