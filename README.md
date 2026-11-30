@@ -4,16 +4,17 @@ Documentação do projeto: como configurar o ambiente, rodar o servidor e o que 
 ## 1. Estrutura de pastas do projeto
 
     singai/
-    ├── venv/                  → ambiente virtual Python (não mexer manualmente)
-    ├── main.py                → backend (FastAPI) com todas as rotas
-    ├── database.py            → funções de acesso ao banco de dados (SQLite)
-    ├── singai.db              → arquivo do banco de dados (criado automaticamente)
-    ├── importar_musicas.py    → script que popula/atualiza a tabela `musicas` a partir de musicas/ e letras/
-    ├── definir_idiomas.py     → script que define o idioma (coluna `idioma`) de cada música do catálogo
-    ├── musicas/               → MP3s originais do catálogo (o que a pessoa vai cantar em cima)
-    ├── audios/                → áudios gravados pelos usuários
-    ├── letras/                → letras de referência de cada música (.txt), usadas no cálculo do WER
-    ├── sincronia/             → um .json por música com os tempos de cada linha da letra, usado pro teleprompter em tempo real
+    ├── venv/                        → ambiente virtual Python (não mexer manualmente)
+    ├── main.py                      → backend (FastAPI) com todas as rotas
+    ├── database.py                  → funções de acesso ao banco de dados (SQLite)
+    ├── singai.db                    → arquivo do banco de dados (criado automaticamente)
+    ├── importar_musicas.py          → script que popula/atualiza a tabela `musicas` a partir de musicas/ e letras/
+    ├── definir_idiomas.py           → script que define o idioma (coluna `idioma`) de cada música do catálogo
+    ├── definir_vocabulario_critico -> script que define um initial prompt para letras com termos críticos
+    ├── musicas/                     → MP3s originais do catálogo (o que a pessoa vai cantar em cima)
+    ├── audios/                      → áudios gravados pelos usuários
+    ├── letras/                      → letras de referência de cada música (.txt), usadas no cálculo do WER
+    ├── sincronia/                   → um .json por música com os tempos de cada linha da letra, usado pro teleprompter em tempo real
     ├── docs/
     │   └── database-schema.svg → diagrama do banco de dados (usado no README)
     └── static/
